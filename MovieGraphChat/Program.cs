@@ -29,44 +29,44 @@ var chatCompletionService = kernel.GetRequiredService<IChatCompletionService>();
 
 //Instruktioner till LLM:en
 var systemPrompt = @"
-Du är en expert på Neo4j Cypher.
+You are an expert in Neo4j Cypher.
 
 SCHEMA:
 Nodes: (:Movie {title, released}), (:Person {name})
 Relationships: (:Person)-[r:ACTED_IN {roles}]->(:Movie), (:Person)-[:DIRECTED]->(:Movie)
 
-REGLER:
-1. Svara ENBART med Cypher-koden.
-2. Använd case-insensitive sökning.
-3. VIKTIGT: Du ska ALLTID returnera 4 kolumner: Title, Year, Names, och Type.
+RULES:
+1. Answer ONLY with Cypher code. No markdown.
+2. Use case-insensitive search (toLower).
+3. IMPORTANT: You must ALWAYS return exactly 4 columns: Title, Year, Names, and Type.
 
-LOGIK FÖR KOLUMNERNA 'Names' OCH 'Type':
-   - Om användaren frågar efter REGISSÖRER (DIRECTED):
-     Names: Returnera regissörens namn -> collect(p.name)
-     Type: Returnera strängen 'Director' -> 'Director' as Type
+LOGIC FOR 'Names' AND 'Type':
+   - If the user asks for DIRECTORS (DIRECTED):
+     Names: Return the director's name -> collect(p.name)
+     Type: Return the string 'Director' -> 'Director' as Type
    
-   - Om användaren frågar efter SKÅDESPELARE (ACTED_IN):
-     Names: Returnera rollnamnet -> collect(head(r.roles))
-     Type: Returnera strängen 'Actor' -> 'Actor' as Type
+   - If the user asks for ACTORS (ACTED_IN):
+     Names: Return the role name -> collect(head(r.roles))
+     Type: Return the string 'Actor' -> 'Actor' as Type
 
-EXEMPEL (Sök skådis):
+EXAMPLE (Search for Actor):
 MATCH (p:Person {name: 'Tom Hanks'})-[r:ACTED_IN]->(m:Movie)
 RETURN m.title as Title, m.released as Year, collect(head(r.roles)) as Names, 'Actor' as Type
 
-EXEMPEL (Sök regissör):
+EXAMPLE (Search for Director):
 MATCH (p:Person)-[:DIRECTED]->(m:Movie) WHERE toLower(m.title) CONTAINS 'matrix'
 RETURN m.title as Title, m.released as Year, collect(p.name) as Names, 'Director' as Type
 ";
 
 var history = new ChatHistory(systemPrompt);
 
-Console.WriteLine("--- Chatt med Neo4j (Skriv 'sluta' för att avsluta) ---");
+Console.WriteLine("--- Chat with Neo4j Movie Database (Type 'exit' to quit) ---");
 
 while (true)
 {
-    Console.Write("\nFråga: ");
+    Console.Write("\nQuestion: ");
     var userInput = Console.ReadLine();
-    if (string.IsNullOrWhiteSpace(userInput) || userInput.ToLower() == "sluta") break;
+    if (string.IsNullOrWhiteSpace(userInput) || userInput.ToLower() == "quit") break;
 
     history.AddUserMessage(userInput);
 
@@ -86,10 +86,10 @@ while (true)
             return await cursor.ToListAsync();
         });
 
-        Console.WriteLine("--- Svar ---");
+        Console.WriteLine("--- Answer ---");
         if (result.Count == 0)
         {
-            Console.WriteLine("Hittade inget.");
+            Console.WriteLine("No results found.");
         }
         else
         {
@@ -108,11 +108,11 @@ while (true)
                 string prefix;
                 if (type == "Director")
                 {
-                    prefix = "Regisserades av";
+                    prefix = "Directed by";
                 }
                 else
                 {
-                    prefix = "Roll";
+                    prefix = "Role";
                 }
 
                 // Skriv ut meningen
