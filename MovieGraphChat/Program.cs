@@ -16,7 +16,7 @@ var modelId = config["AiSettings:ModelId"];
 
 if (string.IsNullOrEmpty(apiKey))
 {
-    Console.WriteLine("VARNING: Kunde inte läsa API-nyckeln från appsettings.json");
+    Console.WriteLine("WARNING: Could not read API key from appsettings.json");
     return;
 }
 
@@ -46,19 +46,18 @@ LOGIC FOR 'Names' AND 'Type':
      Type: Return the string 'Director' -> 'Director' as Type
    
    - If the user asks for ACTORS (ACTED_IN):
-     Names: Return the role name -> collect(head(r.roles))
+     Names: Return name AND role -> collect(p.name + ' (' + head(r.roles) + ')')
      Type: Return the string 'Actor' -> 'Actor' as Type
 
 EXAMPLE (Search for Actor):
 MATCH (p:Person {name: 'Tom Hanks'})-[r:ACTED_IN]->(m:Movie)
-RETURN m.title as Title, m.released as Year, collect(head(r.roles)) as Names, 'Actor' as Type
+RETURN m.title as Title, m.released as Year, collect(p.name + ' (' + head(r.roles) + ')') as Names, 'Actor' as Type
 
 EXAMPLE (Search for Director):
 MATCH (p:Person)-[:DIRECTED]->(m:Movie) WHERE toLower(m.title) CONTAINS 'matrix'
 RETURN m.title as Title, m.released as Year, collect(p.name) as Names, 'Director' as Type
 ";
 
-var history = new ChatHistory(systemPrompt);
 
 Console.WriteLine("--- Chat with Neo4j Movie Database (Type 'exit' to quit) ---");
 
@@ -66,18 +65,25 @@ while (true)
 {
     Console.Write("\nQuestion: ");
     var userInput = Console.ReadLine();
-    if (string.IsNullOrWhiteSpace(userInput) || userInput.ToLower() == "quit") break;
-
+    if (string.IsNullOrWhiteSpace(userInput) || userInput.ToLower() == "quit")
+    {
+        break;
+    }
+    
+    //töm historiken lite för att inte förvirra nya logiken
+    var history = new ChatHistory(systemPrompt);
     history.AddUserMessage(userInput);
 
     try
     {
+        Console.Write("Thinking (Generating Cypher)... ");
         //Hämta kod från AI
         var aiResponse = await chatCompletionService.GetChatMessageContentAsync(history);
         var cypherQuery = aiResponse.Content
             .Replace("```", "")
             .Trim();
-
+    
+        Console.Write("Fetching data from Neo4j... ");
         //Kör mot databasen
         await using var session = driver.AsyncSession();
         var result = await session.ExecuteReadAsync(async tx =>
@@ -86,13 +92,13 @@ while (true)
             return await cursor.ToListAsync();
         });
 
-        Console.WriteLine("--- Answer ---");
         if (result.Count == 0)
         {
-            Console.WriteLine("No results found.");
+            Console.WriteLine("\nNo data found in the database matching your request.");
+            continue;
         }
-        else
-        {
+            //konvertera neo4j data till ett textblock för AI
+            var contextData = new System.Text.StringBuilder();
             foreach (var record in result)
             {
                 //hämtar datan
@@ -105,26 +111,29 @@ while (true)
                 
                 //Hämta typ (director eller actor)
                 var type = record.Keys.Contains("Type") ? record["Type"].As<string>() : "Unknown";
-                string prefix;
-                if (type == "Director")
-                {
-                    prefix = "Directed by";
-                }
-                else
-                {
-                    prefix = "Role";
-                }
+                
+                contextData.AppendLine($"- Movie: {title} ({year}) | Type: {type} | People/Roles: {namesString}");            }
 
-                // Skriv ut meningen
-                Console.WriteLine($"{title} ({year}) {prefix}: {namesString}");
-            }
-        }
+        Console.WriteLine("Formulating answer...\n");
         
-        // Spara i historiken
-        history.AddAssistantMessage(cypherQuery);
+        //prompta AI:n för att svara  
+        var ragPrompt = $@"
+        The user asked: '{userInput}'
+        Here is the raw data retrieved from the graph database:
+        {contextData}
+        INSTRUCTIONS:
+        1. Answer the user's question naturally and strictly based on the data above.
+        2. Do not invent information not present in the data.
+        3. If listing movies or people, use bullet points for readability.
+        4. Include the year of the movie and the specific role/job (Director/Actor) mentioned.
+        5. REPLY IN THE SAME LANGUAGE AS THE USER'S QUESTION (Swedish or English).
+        ";
+            
+        var finalAnswer = await chatCompletionService.GetChatMessageContentAsync(ragPrompt);
+        Console.WriteLine("\n" + finalAnswer.Content);
     }
     catch (Exception ex)
     {
-        Console.WriteLine($"Något gick fel: {ex.Message}");
+        Console.WriteLine($"Something went wrong: {ex.Message}");
     }
 }
