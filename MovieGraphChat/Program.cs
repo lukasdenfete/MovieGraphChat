@@ -28,46 +28,57 @@ var kernel = builder.Build();
 var chatCompletionService = kernel.GetRequiredService<IChatCompletionService>();
 
 //Instruktioner till LLM:en
-var systemPrompt = @"Du är en assistent som översätter frågor till Neo4j Cypher-kod.
-Databasen innehåller filmer och personer.
+var systemPrompt = @"
+Du är en expert på Neo4j Cypher.
 
 SCHEMA:
-Nodes: (:Movie {title, released, tagline}), (:Person {name, born})
-Relationships: (:Person)-[:ACTED_IN {roles}]->(:Movie), (:Person)-[:DIRECTED]->(:Movie)
+Nodes: (:Movie {title, released}), (:Person {name})
+Relationships: (:Person)-[r:ACTED_IN {roles}]->(:Movie), (:Person)-[:DIRECTED]->(:Movie)
 
 REGLER:
-1. Svara ENBART med Cypher-koden. Inget annat prat.
-2. Använd case-insensitive sökning (WHERE toLower(n.prop) CONTAINS...).
-3. Sätt alltid en LIMIT 10 för att inte hämta för mycket.
+1. Svara ENBART med Cypher-koden.
+2. Använd case-insensitive sökning.
+3. VIKTIGT: Du ska ALLTID returnera 4 kolumner: Title, Year, Names, och Type.
+
+LOGIK FÖR KOLUMNERNA 'Names' OCH 'Type':
+   - Om användaren frågar efter REGISSÖRER (DIRECTED):
+     Names: Returnera regissörens namn -> collect(p.name)
+     Type: Returnera strängen 'Director' -> 'Director' as Type
+   
+   - Om användaren frågar efter SKÅDESPELARE (ACTED_IN):
+     Names: Returnera rollnamnet -> collect(head(r.roles))
+     Type: Returnera strängen 'Actor' -> 'Actor' as Type
+
+EXEMPEL (Sök skådis):
+MATCH (p:Person {name: 'Tom Hanks'})-[r:ACTED_IN]->(m:Movie)
+RETURN m.title as Title, m.released as Year, collect(head(r.roles)) as Names, 'Actor' as Type
+
+EXEMPEL (Sök regissör):
+MATCH (p:Person)-[:DIRECTED]->(m:Movie) WHERE toLower(m.title) CONTAINS 'matrix'
+RETURN m.title as Title, m.released as Year, collect(p.name) as Names, 'Director' as Type
 ";
 
-//skapar chatthistorik med prompten
 var history = new ChatHistory(systemPrompt);
 
-Console.WriteLine("--- Chatt med Neo4j Movie Database, skriv 'sluta' för att avsluta");
+Console.WriteLine("--- Chatt med Neo4j (Skriv 'sluta' för att avsluta) ---");
 
 while (true)
 {
-    Console.WriteLine("Fråga: ");
+    Console.Write("\nFråga: ");
     var userInput = Console.ReadLine();
-    if (userInput.ToLower() == "sluta")
-    {
-        break;
-    }
+    if (string.IsNullOrWhiteSpace(userInput) || userInput.ToLower() == "sluta") break;
+
     history.AddUserMessage(userInput);
 
     try
     {
-        //Låt AI generera cypherkoden
+        //Hämta kod från AI
         var aiResponse = await chatCompletionService.GetChatMessageContentAsync(history);
-        var cypherQuery = aiResponse.Content;
-        
-        if (cypherQuery.Contains("```"))
-        {
-            cypherQuery = cypherQuery.Replace("```", "");
-        }
-        cypherQuery = cypherQuery.Trim();
-        //Kör koden mot databasen
+        var cypherQuery = aiResponse.Content
+            .Replace("```", "")
+            .Trim();
+
+        //Kör mot databasen
         await using var session = driver.AsyncSession();
         var result = await session.ExecuteReadAsync(async tx =>
         {
@@ -75,73 +86,45 @@ while (true)
             return await cursor.ToListAsync();
         });
 
-        //Skriv ut resultatet dynamiskt
-        Console.WriteLine("--- Resultat ---");
+        Console.WriteLine("--- Svar ---");
         if (result.Count == 0)
         {
-            Console.WriteLine("Inga träffar.");
+            Console.WriteLine("Hittade inget.");
         }
         else
         {
             foreach (var record in result)
             {
-                //Skriv ut alla värden den hittar oavsett vad vi frågade efter
-                foreach (var key in record.Keys)
+                //hämtar datan
+                var title = record.Keys.Contains("Title") ? record["Title"].As<string>() : "Okänd film";
+                var year = record.Keys.Contains("Year") ? record["Year"].ToString() : "????";
+                
+                // Hämta listan med namn
+                var names = record.Keys.Contains("Names") ? record["Names"].As<List<string>>() : new List<string>();
+                var namesString = string.Join(", ", names);
+                
+                //Hämta typ (director eller actor)
+                var type = record.Keys.Contains("Type") ? record["Type"].As<string>() : "Unknown";
+                string prefix;
+                if (type == "Director")
                 {
-                    var value = record[key];
-                    Console.WriteLine($"{key}: {value}");
+                    prefix = "Regisserades av";
                 }
+                else
+                {
+                    prefix = "Roll";
+                }
+
+                // Skriv ut meningen
+                Console.WriteLine($"{title} ({year}) {prefix}: {namesString}");
             }
         }
-        //Lägg till svaret i historiken så den minns vad den gjort
+        
+        // Spara i historiken
         history.AddAssistantMessage(cypherQuery);
     }
-    catch (Exception e)
+    catch (Exception ex)
     {
-        Console.WriteLine($"Fel: " + e);
+        Console.WriteLine($"Något gick fel: {ex.Message}");
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-/*
-using var driver = GraphDatabase.Driver(uri, AuthTokens.Basic(user, password));
-await using var session = driver.AsyncSession();
-try
-{
-    //skickar cypherfråga 
-    var searchFor = "Jack Nicholson";
-    var cypherQuery =
-        @"MATCH (actor:Person {name: $actorName})-[:ACTED_IN]->(movie:Movie)<-[:DIRECTED]-(director:Person)
-                        RETURN movie.title as MovieTitle, director.name as DirectorName, movie.released as Year";
-    var result = await session.ExecuteReadAsync(async tx =>
-    {
-        var cursor = await tx.RunAsync(cypherQuery, new { actorName = searchFor });
-        return await cursor.ToListAsync();
-    });
-
-    //skriv ut resultatet 
-    Console.WriteLine($"---Filmer med {searchFor} och vem som regisserat dem---");
-    foreach (var record in result)
-    {
-        var movie = record["MovieTitle"].As<string>();
-        var director = record["DirectorName"].As<string>();
-        var year = record["Year"].As<int>();
-        Console.WriteLine($"{movie}, {year} (Regisserad av: {director})");
-    }
-}
-catch (Exception e)
-{
-    Console.WriteLine("Något gick fel:" + e.Message);
-}
-*/
