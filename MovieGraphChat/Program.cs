@@ -65,7 +65,7 @@ while (true)
 {
     Console.Write("\nQuestion: ");
     var userInput = Console.ReadLine();
-    if (string.IsNullOrWhiteSpace(userInput) || userInput.ToLower() == "quit")
+    if (string.IsNullOrWhiteSpace(userInput) || userInput.ToLower() == "exit")
     {
         break;
     }
